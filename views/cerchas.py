@@ -9,11 +9,17 @@ Muestra:
 
 from __future__ import annotations
 
+from math import hypot
 from pathlib import Path
 
-import altair as alt
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 import pandas as pd
 import streamlit as st
+from matplotlib.lines import Line2D
+from matplotlib.patches import Circle, Polygon
 
 from core.cerchas import parse_cercha_txt
 from core.cerchas_estatica import (
@@ -114,94 +120,308 @@ def _mensaje_no_calculado(cercha) -> str:
     return "No calculado: Configuración geométrica inestable."
 
 
-def _grafico_interactivo(cercha, resultado):
-    """Gráfico Altair con zoom, desplazamiento y tooltips por barra."""
-    filas = []
+def _grafico_matplotlib(cercha, resultado):
+    """DCL de la cercha: barras, nudos, apoyos, cargas, reacciones y fuerzas."""
+    if resultado is None:
+        return None
+
+    BG = "#0b1120"
+    GRID = "#1e293b"
+    TEXT = "#cbd5e1"
+    MUTED = "#94a3b8"
+    TENSION = "#38bdf8"
+    COMPRESION = "#f87171"
+    CERO = "#64748b"
+    CARGA = "#ef4444"
+    REACCION = "#34d399"
+    APOYO = "#3b82f6"
+
+    fig, ax = plt.subplots(figsize=(10.5, 6.4), dpi=150)
+    fig.patch.set_facecolor(BG)
+    ax.set_facecolor(BG)
+
+    xs = [n.x for n in cercha.nodos]
+    ys = [n.y for n in cercha.nodos]
+    xmin, xmax = min(xs), max(xs)
+    ymin, ymax = min(ys), max(ys)
+    span = max(xmax - xmin, ymax - ymin, 1.0)
+    pad = 0.30 * span
+    ax.set_xlim(xmin - pad, xmax + pad)
+    ax.set_ylim(ymin - pad, ymax + pad)
+    ax.set_aspect("equal", adjustable="box")
+    ax.grid(True, color=GRID, linewidth=0.8, linestyle="--", alpha=0.6)
+    ax.tick_params(colors=TEXT, labelsize=8)
+    for spine in ax.spines.values():
+        spine.set_color("#334155")
+    ax.set_xlabel("x (m)", color=MUTED, fontsize=9)
+    ax.set_ylabel("y (m)", color=MUTED, fontsize=9)
+    ax.set_title(
+        "Cercha isostática — fuerzas axiales y reacciones",
+        color="#e2e8f0",
+        fontsize=11,
+        fontweight="bold",
+        pad=12,
+    )
+
+    cx0 = sum(xs) / len(xs)
+    cy0 = sum(ys) / len(ys)
+    flecha = 0.16 * span
+    m = len(cercha.barras)
+    off_lbl = 0.075 * span if m <= 12 else 0.055 * span
+    fs = 9 if m <= 12 else 8 if m <= 20 else 7
+    posiciones = []
+
+    def elegir_posicion(candidatos):
+        for cand in candidatos:
+            if all(hypot(cand[0] - px, cand[1] - py) > 0.085 * span for px, py in posiciones):
+                return cand
+        return candidatos[0]
+
+    def dibujar_flecha(x0, y0, x1, y1, color, ancho=2.2):
+        ax.annotate(
+            "",
+            xy=(x1, y1),
+            xytext=(x0, y0),
+            arrowprops=dict(
+                arrowstyle="-|>",
+                color=color,
+                lw=ancho,
+                shrinkA=0,
+                shrinkB=0,
+                mutation_scale=13,
+            ),
+            zorder=9,
+        )
+
+    def texto(valor, color, x, y, ha="left", va="center", size=7.5):
+        ax.text(
+            x,
+            y,
+            valor,
+            color=color,
+            fontsize=size,
+            fontweight="bold",
+            ha=ha,
+            va=va,
+            zorder=10,
+            bbox=dict(boxstyle="round,pad=0.16", facecolor=BG, edgecolor="none", alpha=0.82),
+        )
+
+    # Barras y fuerzas axiales
     for i, barra in enumerate(cercha.barras):
         a = cercha.nodo(barra.n1)
         b = cercha.nodo(barra.n2)
-        if resultado is None:
-            valor = None
-            tipo = "Sin calcular"
+        valor = float(resultado.N[i])
+        if abs(valor) <= 1e-9:
+            color, etiqueta = CERO, "0"
+        elif valor > 0:
+            color, etiqueta = TENSION, f"+{_fmt(valor)} kN (T)"
         else:
-            valor = float(resultado.N[i])
+            color, etiqueta = COMPRESION, f"{_fmt(valor)} kN (C)"
+
+        ax.plot(
+            [a.x, b.x],
+            [a.y, b.y],
+            color=color,
+            lw=4.0 if m <= 14 else 3.2,
+            solid_capstyle="round",
+            zorder=2,
+        )
+
+        mx = (a.x + b.x) / 2.0
+        my = (a.y + b.y) / 2.0
+        dx = b.x - a.x
+        dy = b.y - a.y
+        largo = hypot(dx, dy) or 1.0
+        nx, ny = -dy / largo, dx / largo
+        if nx * (mx - cx0) + ny * (my - cy0) < 0:
+            nx, ny = -nx, -ny
+        if abs(ny) < 1e-9 and nx < 0:
+            nx, ny = -nx, -ny
+
+        candidatos = [
+            (mx + nx * off_lbl, my + ny * off_lbl),
+            (mx - nx * off_lbl, my - ny * off_lbl),
+            (mx + nx * off_lbl * 1.6, my + ny * off_lbl * 1.6),
+            (mx - nx * off_lbl * 1.6, my - ny * off_lbl * 1.6),
+        ]
+        px, py = elegir_posicion(candidatos)
+        posiciones.append((px, py))
+        ax.text(
+            px,
+            py,
+            etiqueta,
+            color=color,
+            fontsize=fs,
+            fontweight="bold",
+            ha="center",
+            va="center",
+            zorder=6,
+            bbox=dict(boxstyle="round,pad=0.18", facecolor=BG, edgecolor="none", alpha=0.82),
+        )
+
+    # Nudos
+    ax.plot(
+        xs,
+        ys,
+        linestyle="none",
+        marker="o",
+        markersize=7,
+        markerfacecolor="#f8fafc",
+        markeredgecolor=APOYO,
+        markeredgewidth=2,
+        zorder=7,
+    )
+    for n in cercha.nodos:
+        ax.text(
+            n.x,
+            n.y + 0.035 * span,
+            f"N{n.id}",
+            color=TEXT,
+            fontsize=8.5,
+            fontweight="bold",
+            ha="center",
+            va="bottom",
+            zorder=8,
+        )
+
+    # Apoyos
+    w = 0.045 * span
+    d = 0.10 * span
+    for n in cercha.nodos:
+        if n.apoyo_x and n.apoyo_y:
+            ax.add_patch(Polygon(
+                [(n.x - w, n.y - d), (n.x + w, n.y - d), (n.x, n.y)],
+                closed=True, facecolor=APOYO, edgecolor=APOYO, zorder=4,
+            ))
+            ax.plot([n.x - 1.35 * w, n.x + 1.35 * w], [n.y - d, n.y - d],
+                    color=APOYO, lw=3, zorder=4)
+            for k in (-1.2, -0.4, 0.4, 1.2):
+                ax.plot([n.x + k * w, n.x + k * w + 0.35 * w],
+                        [n.y - d - 0.015 * span, n.y - d - 0.05 * span],
+                        color=APOYO, lw=1, zorder=3)
+            ax.text(n.x, n.y - d - 0.07 * span, "Fijo", color=APOYO,
+                    fontsize=7.5, ha="center", va="top", zorder=8)
+        elif n.apoyo_y:
+            ax.add_patch(Polygon(
+                [(n.x - w, n.y - d), (n.x + w, n.y - d), (n.x, n.y)],
+                closed=True, facecolor=APOYO, edgecolor=APOYO, zorder=4,
+            ))
+            ax.plot([n.x - 1.35 * w, n.x + 1.35 * w], [n.y - d, n.y - d],
+                    color=APOYO, lw=3, zorder=4)
+            for dxc in (-0.45 * w, 0.45 * w):
+                ax.add_patch(Circle(
+                    (n.x + dxc, n.y - d - 0.025 * span), 0.018 * span,
+                    facecolor=BG, edgecolor=APOYO, lw=2, zorder=5,
+                ))
+            ax.text(n.x, n.y - d - 0.075 * span, "Rodillo", color=APOYO,
+                    fontsize=7.5, ha="center", va="top", zorder=8)
+        elif n.apoyo_x:
+            sentido = -1 if n.x <= cx0 else 1
+            ax.add_patch(Polygon(
+                [(n.x + sentido * d, n.y - w), (n.x + sentido * d, n.y + w), (n.x, n.y)],
+                closed=True, facecolor=APOYO, edgecolor=APOYO, zorder=4,
+            ))
+            ax.plot([n.x + sentido * d, n.x + sentido * d],
+                    [n.y - 1.35 * w, n.y + 1.35 * w], color=APOYO, lw=3, zorder=4)
+            for dyc in (-0.45 * w, 0.45 * w):
+                ax.add_patch(Circle(
+                    (n.x + sentido * (d + 0.025 * span), n.y + dyc), 0.018 * span,
+                    facecolor=BG, edgecolor=APOYO, lw=2, zorder=5,
+                ))
+            ax.text(n.x + sentido * (d + 0.06 * span), n.y, "Rodillo", color=APOYO,
+                    fontsize=7.5, ha="left" if sentido > 0 else "right",
+                    va="center", zorder=8)
+
+    # Cargas nodales
+    for n in cercha.nodos:
+        lado_n = -1 if n.x <= cx0 else 1
+        if abs(n.cx) > 1e-9:
+            tip_x = n.x + (flecha if n.cx > 0 else -flecha)
+            dibujar_flecha(n.x, n.y, tip_x, n.y, CARGA)
+            texto(
+                f"Fx = {_fmt(n.cx)} kN", CARGA,
+                tip_x,
+                n.y + (0.03 * span if n.y <= cy0 else -0.03 * span),
+                ha="center",
+                va="bottom" if n.y <= cy0 else "top",
+            )
+        if abs(n.cy) > 1e-9:
+            tip_y = n.y + (flecha if n.cy > 0 else -flecha)
+            dibujar_flecha(n.x, n.y, n.x, tip_y, CARGA)
+            texto(
+                f"Fy = {_fmt(n.cy)} kN", CARGA,
+                n.x,
+                tip_y + (0.03 * span if n.cy > 0 else -0.03 * span),
+                ha="center",
+                va="bottom" if n.cy > 0 else "top",
+            )
+
+    # Reacciones
+    for n in cercha.nodos:
+        lado_n = -1 if n.x <= cx0 else 1
+        for eje in ("x", "y"):
+            clave = f"{n.id}{eje}"
+            if clave not in resultado.R:
+                continue
+            valor = float(resultado.R[clave])
             if abs(valor) <= 1e-9:
-                tipo = "Cero (0)"
-            elif valor > 0:
-                tipo = "Tracción (+)"
+                ax.text(
+                    n.x + lado_n * 0.03 * span,
+                    n.y + (0.0 if eje == "x" else 0.025 * span),
+                    f"R{n.id}{eje} = 0",
+                    color=MUTED,
+                    fontsize=7,
+                    ha="right" if lado_n < 0 else "left",
+                    va="center",
+                    zorder=9,
+                )
+                continue
+            if eje == "x":
+                tip_x = n.x + (flecha if valor > 0 else -flecha)
+                dibujar_flecha(n.x, n.y, tip_x, n.y, REACCION)
+                texto(
+                    f"R{n.id}x = {_fmt(valor)} kN", REACCION,
+                    tip_x,
+                    n.y + (0.03 * span if n.y <= cy0 else -0.03 * span),
+                    ha="center",
+                    va="bottom" if n.y <= cy0 else "top",
+                )
             else:
-                tipo = "Compresión (-)"
-        for orden, nodo in ((1, a), (2, b)):
-            filas.append({
-                "barra": barra.id,
-                "Nodo_i": barra.n1,
-                "Nodo_f": barra.n2,
-                "x": nodo.x,
-                "y": nodo.y,
-                "orden": orden,
-                "Tipo": tipo,
-                "N": "—" if valor is None else _fmt(valor),
-            })
+                tip_y = n.y + (flecha if valor > 0 else -flecha)
+                dibujar_flecha(n.x, n.y, n.x, tip_y, REACCION)
+                texto(
+                    f"R{n.id}y = {_fmt(valor)} kN", REACCION,
+                    n.x + lado_n * 0.03 * span,
+                    tip_y,
+                    ha="right" if lado_n < 0 else "left",
+                    va="center",
+                )
 
-    nodos = pd.DataFrame([
-        {"Nodo": n.id, "x": n.x, "y": n.y}
-        for n in cercha.nodos
-    ])
-
-    escala = alt.Scale(
-        domain=["Tracción (+)", "Compresión (-)", "Cero (0)", "Sin calcular"],
-        range=["#38bdf8", "#f87171", "#64748b", "#94a3b8"],
+    # Leyenda
+    handles = [
+        Line2D([0], [0], color=TENSION, lw=3.5, label="Tracción (+)"),
+        Line2D([0], [0], color=COMPRESION, lw=3.5, label="Compresión (−)"),
+        Line2D([0], [0], color=CERO, lw=3.5, label="Cero (0)"),
+        Line2D([0], [0], color=CARGA, lw=2, marker=">", markersize=6, label="Carga nodal"),
+        Line2D([0], [0], color=REACCION, lw=2, marker="^", markersize=6, label="Reacción"),
+        Line2D([0], [0], color=APOYO, lw=0, marker="^", markersize=7, label="Apoyo fijo"),
+        Line2D([0], [0], color=APOYO, lw=0, marker="o", markersize=6,
+               markerfacecolor=BG, label="Rodillo"),
+    ]
+    leg = ax.legend(
+        handles=handles,
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.12),
+        ncol=4,
+        frameon=False,
+        fontsize=7,
     )
+    for t in leg.get_texts():
+        t.set_color(TEXT)
 
-    barras = (
-        alt.Chart(pd.DataFrame(filas))
-        .mark_line(strokeWidth=3.5, strokeCap="round")
-        .encode(
-            x=alt.X("x:Q", title="x"),
-            y=alt.Y("y:Q", title="y"),
-            detail=alt.Detail("barra:N"),
-            order=alt.Order("orden:Q"),
-            color=alt.Color("Tipo:N", scale=escala, title="Tipo"),
-            tooltip=[
-                alt.Tooltip("barra:N", title="Barra"),
-                alt.Tooltip("Nodo_i:N", title="Nodo i"),
-                alt.Tooltip("Nodo_f:N", title="Nodo f"),
-                alt.Tooltip("N:N", title="N"),
-                alt.Tooltip("Tipo:N", title="Tipo"),
-            ],
-        )
-        .interactive()
-    )
-
-    puntos = (
-        alt.Chart(nodos)
-        .mark_circle(size=90, color="#f8fafc", stroke="#3b82f6", strokeWidth=2)
-        .encode(
-            x="x:Q",
-            y="y:Q",
-            tooltip=[alt.Tooltip("Nodo:N", title="Nudo"), alt.Tooltip("x:Q"), alt.Tooltip("y:Q")],
-        )
-    )
-
-    etiquetas = (
-        alt.Chart(nodos)
-        .mark_text(dy=-12, color="#cbd5e1", fontSize=10, fontWeight="bold")
-        .encode(x="x:Q", y="y:Q", text="Nodo:N")
-    )
-
-    return (
-        (barras + puntos + etiquetas)
-        .properties(height=430)
-        .configure(background="#0b1120")
-        .configure_axis(
-            gridColor="#1e293b",
-            domainColor="#334155",
-            labelColor="#cbd5e1",
-            titleColor="#94a3b8",
-        )
-        .configure_view(strokeWidth=0)
-        .configure_legend(labelColor="#cbd5e1", titleColor="#94a3b8")
-    )
+    fig.subplots_adjust(left=0.07, right=0.98, top=0.92, bottom=0.18)
+    return fig
 
 
 def render() -> None:
@@ -322,4 +542,6 @@ def render() -> None:
     # 4. GRÁFICO (solo si es isostática y se resolvió)
     if resultado is not None:
         st.markdown("### 4. GRÁFICO DE LA CERCHA")
-        st.altair_chart(_grafico_interactivo(cercha, resultado), width="stretch")
+        fig = _grafico_matplotlib(cercha, resultado)
+        st.pyplot(fig, width="stretch")
+        plt.close(fig)
